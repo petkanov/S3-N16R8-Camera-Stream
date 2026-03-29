@@ -23,7 +23,8 @@ static constexpr EventBits_t WIFI_CONNECTED_BIT = BIT0;
 
 static httpd_handle_t camera_httpd = NULL;
 static sensor_t *g_sensor = NULL;
-static int current_jpeg_quality = 25;
+static int current_jpeg_quality = 30;
+static int stable_small_frame_count = 0;
 
 static const char *STREAM_CONTENT_TYPE = "multipart/x-mixed-replace;boundary=frame";
 static const char *STREAM_BOUNDARY = "\r\n--frame\r\n";
@@ -120,20 +121,43 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             return ESP_FAIL;
         }
 
-        // --- Adaptive JPEG quality (smoother control) ---
-        // Target a stable frame size instead of hard thresholds
-        const int target_size = 20000; // ~20KB target
-        const int min_quality = 8;     // best quality (large image)
-        const int max_quality = 50;    // worst quality (small image)
+        // --- Aggressive adaptive JPEG quality ---
+        // Keep frame size in a much tighter band to reduce latency spikes.
+        const int target_size = 12000;   // aim around 12 KB
+        const int low_band    = 9000;    // allow a little headroom below target
+        const int high_band   = 15000;   // clamp hard above this to avoid lag spikes
+        const int min_quality = 8;      // better image, larger frames
+        const int max_quality = 50;      // worse image, smaller frames
 
         if (g_sensor) {
-            int error = (int)fb->len - target_size;
+            const int frame_size = (int)fb->len;
+            int step = 0;
 
-            // proportional step (bigger error -> bigger adjustment)
-            int step = error / 5000; // tune sensitivity
-
-            if (step > 3) step = 3;
-            if (step < -3) step = -3;
+            // React aggressively when frames get too large.
+            if (frame_size > 30000) {
+                step = 8;
+                stable_small_frame_count = 0;
+            } else if (frame_size > 22000) {
+                step = 6;
+                stable_small_frame_count = 0;
+            } else if (frame_size > high_band) {
+                step = 4;
+                stable_small_frame_count = 0;
+            } else if (frame_size < 5000) {
+                stable_small_frame_count++;
+                if (stable_small_frame_count >= 4) {
+                    step = -3;
+                    stable_small_frame_count = 0;
+                }
+            } else if (frame_size < low_band) {
+                stable_small_frame_count++;
+                if (stable_small_frame_count >= 6) {
+                    step = -1;
+                    stable_small_frame_count = 0;
+                }
+            } else {
+                stable_small_frame_count = 0;
+            }
 
             if (step != 0) {
                 current_jpeg_quality += step;
@@ -320,8 +344,8 @@ static esp_err_t init_camera() {
         // Exposure / gain controls exposed by esp32-camera sensor.h
         s->set_exposure_ctrl(s, 1);
         s->set_aec2(s, 1);
-        s->set_ae_level(s, 0);          // brighter exposure (-2..2)
-        s->set_gain_ctrl(s, 1);
+        s->set_ae_level(s, 2);          // brighter exposure (-2..2)
+        s->set_gain_ctrl(s, 2);
         s->set_agc_gain(s, 8);         // boost gain (more brightness, slight noise risk)
         s->set_gainceiling(s, GAINCEILING_8X); // or _16X to allow higher amplification
 
@@ -334,8 +358,8 @@ static esp_err_t init_camera() {
         s->set_sharpness(s, 0);
 
         // Basic image tuning
-        s->set_brightness(s, 2);       // lift overall brightness (-2..2)
-        s->set_contrast(s, 2);         // increase contrast slightly
+        s->set_brightness(s, 2);       // keep image bright, but avoid blowing out details
+        s->set_contrast(s, 1);         // slightly softer contrast helps compression stability
         s->set_saturation(s, 1);
         s->set_special_effect(s, 0);
     }
