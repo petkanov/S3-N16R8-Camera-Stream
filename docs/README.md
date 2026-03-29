@@ -74,3 +74,37 @@ ESP32-S3 Setup Notes (Mac + PlatformIO)
 
 ⸻
 
+📏 Camera Frame Size Reference (esp32-camera)
+
+🟢 Very small (ultra fast, lowest latency)
+	•	FRAMESIZE_96X96
+	•	FRAMESIZE_QQVGA     // 160x120
+	•	FRAMESIZE_QCIF      // 176x144
+	•	FRAMESIZE_HQVGA     // 240x176
+	•	FRAMESIZE_240X240
+
+🟡 Small / balanced
+	•	FRAMESIZE_QVGA      // 320x240
+	•	FRAMESIZE_CIF       // 400x296
+	•	FRAMESIZE_HVGA      // 480x320
+	•	FRAMESIZE_VGA       // 640x480
+
+🟠 Medium (quality ↑, latency risk ↑)
+	•	FRAMESIZE_SVGA      // 800x600
+	•	FRAMESIZE_XGA       // 1024x768
+	•	FRAMESIZE_HD        // 1280x720
+	•	FRAMESIZE_SXGA      // 1280x1024
+
+🔴 Large (pushing limits)
+	•	FRAMESIZE_UXGA      // 1600x1200
+	•	FRAMESIZE_FHD       // 1920x1080
+	•	FRAMESIZE_P_HD      // 720x1280
+	•	FRAMESIZE_P_3MP     // 864x1536
+	•	FRAMESIZE_QXGA      // 2048x1536
+
+💡 Notes
+	•	Higher resolution = more detail + higher latency risk
+	•	Adaptive JPEG + frame dropping helps keep latency under control
+	•	Recommended starting points: QVGA → VGA
+
+⸻

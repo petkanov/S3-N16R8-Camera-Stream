@@ -22,6 +22,8 @@ static EventGroupHandle_t wifi_event_group = NULL;
 static constexpr EventBits_t WIFI_CONNECTED_BIT = BIT0;
 
 static httpd_handle_t camera_httpd = NULL;
+static sensor_t *g_sensor = NULL;
+static int current_jpeg_quality = 25;
 
 static const char *STREAM_CONTENT_TYPE = "multipart/x-mixed-replace;boundary=frame";
 static const char *STREAM_BOUNDARY = "\r\n--frame\r\n";
@@ -100,10 +102,48 @@ static esp_err_t stream_handler(httpd_req_t *req) {
     char part_buf[64];
 
     while (true) {
-        camera_fb_t *fb = esp_camera_fb_get();
+        camera_fb_t *fb = NULL;
+
+        // --- Frame dropping: always take the latest frame ---
+        // Drain older frames so we don't accumulate latency
+        for (int i = 0; i < 2; i++) {
+            camera_fb_t *tmp = esp_camera_fb_get();
+            if (!tmp) break;
+            if (fb) {
+                esp_camera_fb_return(fb);
+            }
+            fb = tmp;
+        }
+
         if (!fb) {
             ESP_LOGE(TAG, "Stream capture failed");
             return ESP_FAIL;
+        }
+
+        // --- Adaptive JPEG quality (smoother control) ---
+        // Target a stable frame size instead of hard thresholds
+        const int target_size = 20000; // ~20KB target
+        const int min_quality = 8;     // best quality (large image)
+        const int max_quality = 50;    // worst quality (small image)
+
+        if (g_sensor) {
+            int error = (int)fb->len - target_size;
+
+            // proportional step (bigger error -> bigger adjustment)
+            int step = error / 5000; // tune sensitivity
+
+            if (step > 3) step = 3;
+            if (step < -3) step = -3;
+
+            if (step != 0) {
+                current_jpeg_quality += step;
+
+                if (current_jpeg_quality < min_quality) current_jpeg_quality = min_quality;
+                if (current_jpeg_quality > max_quality) current_jpeg_quality = max_quality;
+
+                g_sensor->set_quality(g_sensor, current_jpeg_quality);
+                ESP_LOGI(TAG, "Adaptive: q=%d, size=%u, step=%d", current_jpeg_quality, (unsigned)fb->len, step);
+            }
         }
 
         const size_t header_len = snprintf(part_buf, sizeof(part_buf), STREAM_PART, fb->len);
@@ -254,11 +294,11 @@ static esp_err_t init_camera() {
     config.pixel_format = PIXFORMAT_JPEG;
 
     // Conservative baseline for streaming. Increase later after ESP-IDF path is confirmed stable.
-    config.frame_size = FRAMESIZE_QVGA;
-    config.jpeg_quality = 25;
+    config.frame_size = FRAMESIZE_VGA;
+    config.jpeg_quality = current_jpeg_quality;
     config.fb_count = 3;
     config.fb_location = CAMERA_FB_IN_PSRAM;
-    config.grab_mode = CAMERA_GRAB_WHEN_EMPTY; //CAMERA_GRAB_LATEST;
+    config.grab_mode = CAMERA_GRAB_LATEST;
     config.sccb_i2c_port = 0;
 
     const esp_err_t err = esp_camera_init(&config);
@@ -268,6 +308,7 @@ static esp_err_t init_camera() {
     }
 
     sensor_t *s = esp_camera_sensor_get();
+    g_sensor = s;
     if (s != NULL) {
         s->set_vflip(s, 1);
 
@@ -279,10 +320,10 @@ static esp_err_t init_camera() {
         // Exposure / gain controls exposed by esp32-camera sensor.h
         s->set_exposure_ctrl(s, 1);
         s->set_aec2(s, 1);
-        s->set_ae_level(s, 0);
+        s->set_ae_level(s, 0);          // brighter exposure (-2..2)
         s->set_gain_ctrl(s, 1);
-        s->set_agc_gain(s, 8);
-        s->set_gainceiling(s, GAINCEILING_8X);
+        s->set_agc_gain(s, 8);         // boost gain (more brightness, slight noise risk)
+        s->set_gainceiling(s, GAINCEILING_8X); // or _16X to allow higher amplification
 
         // Image cleanup / color stability controls exposed by esp32-camera sensor.h
         s->set_bpc(s, 1);
@@ -293,8 +334,8 @@ static esp_err_t init_camera() {
         s->set_sharpness(s, 0);
 
         // Basic image tuning
-        s->set_brightness(s, 0);
-        s->set_contrast(s, 1);
+        s->set_brightness(s, 2);       // lift overall brightness (-2..2)
+        s->set_contrast(s, 2);         // increase contrast slightly
         s->set_saturation(s, 1);
         s->set_special_effect(s, 0);
     }
