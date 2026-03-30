@@ -9,6 +9,7 @@
 #include "esp_netif.h"
 #include "esp_system.h"
 #include "esp_wifi.h"
+#include "mdns.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/task.h"
@@ -288,6 +289,24 @@ static esp_err_t init_wifi() {
     return ESP_OK;
 }
 
+static esp_err_t init_mdns() {
+    esp_err_t err = mdns_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "mDNS init failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    // Set hostname to "camera" so device is reachable at camera.local
+    mdns_hostname_set("camera");
+    mdns_instance_name_set("ESP32-S3 Camera");
+
+    // Advertise HTTP service
+    mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
+
+    ESP_LOGI(TAG, "mDNS initialized: http://camera.local");
+    return ESP_OK;
+}
+
 static esp_err_t init_camera() {
     camera_config_t config = {};
 
@@ -394,6 +413,7 @@ extern "C" void app_main(void) {
         return;
     }
 
+    ESP_ERROR_CHECK(init_mdns());
     start_camera_server();
     ESP_LOGI(TAG, "Open / for stream or /capture for still image");
 

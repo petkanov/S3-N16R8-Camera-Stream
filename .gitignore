@@ -1,8 +1,6 @@
 .pio/
 .DS_Store
 .vscode/*
-CMakeLists.txt
-dependencies.lock
 managed_components/
 sdkconfig.esp32s3
 test/
